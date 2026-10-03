@@ -1,22 +1,13 @@
-// 啟動時檢查 GitHub 是否有更新的 Release，供「關於」對話框顯示「有新版」。
+// 只比版號的後備檢查：App 內更新（store/updater.ts，走 tauri-plugin-updater）查不到 latest.json 時，
+// 改打 GitHub API 看最新 Release 的 tag，至少能告訴使用者「有新版，請手動下載」。
 // 版本比較與快取策略移植自 db-kit（同一位作者的另一個 Tauri 工具），連測試一起帶過來。
-// 純前端：直打 GitHub API（其回應帶 Access-Control-Allow-Origin: *，且 tauri.conf.json 的
-// security.csp = null，故 packaged webview 的跨網域 fetch 可通過）。任何失敗一律安靜略過，不擋啟動。
+// 純前端 fetch：tauri.conf.json 的 CSP connect-src 必須放行 https://api.github.com ——
+// 以前漏了這一條（註解還寫成 csp = null），打包版每次都「檢查失敗」。任何失敗一律回傳快取或 null。
 
 // GitHub repo slug 沒跟著產品改名（AI Podcast Cut）：GitHub 對改名的 repo 會轉址，舊值永遠有效
 export const REPO = "markku636/ai-music-cut";
 const CACHE_KEY = "aicut:update";
 const TTL_MS = 24 * 60 * 60 * 1000; // 每天最多打一次 API（避開 GitHub 匿名 60 次/小時限制）
-const AUTO_KEY = "aicut:updateCheck"; // 「啟動時自動檢查更新」開關（"0" = 關閉；預設開）
-
-/** 啟動時是否自動檢查更新（設定頁開關；離線 / 內網環境可關閉）。 */
-export function autoCheckEnabled(): boolean {
-  try { return localStorage.getItem(AUTO_KEY) !== "0"; } catch { return true; }
-}
-
-export function setAutoCheckEnabled(on: boolean) {
-  try { localStorage.setItem(AUTO_KEY, on ? "1" : "0"); } catch { /* 忽略寫入失敗 */ }
-}
 
 type Cache = { checkedAt: number; version: string; url: string };
 export type UpdateInfo = { version: string; url: string };

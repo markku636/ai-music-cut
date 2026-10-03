@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { BookOpen, Bug, Copy, ExternalLink, FileText, Heart, Info, RefreshCw } from "lucide-react";
+import { BookOpen, Bug, Copy, Download, ExternalLink, FileText, Heart, Info, RefreshCw, RotateCw } from "lucide-react";
 import { api } from "../api";
 import { APP_NAME, REPO_URL, TOOL_PAGE_URL } from "../brand";
 import { DONATE_TIERS, PAYPAL_ME_URL } from "../donate";
@@ -8,7 +8,8 @@ import Icon from "../ui/Icon";
 import { copyToClipboard } from "../ui";
 import { useT } from "../i18n";
 import { useSettings } from "../store/settings";
-import { checkForUpdate, isNewer, REPO, type UpdateInfo } from "../updateCheck";
+import { useUpdater, type UpdatePhase } from "../store/updater";
+import { REPO } from "../updateCheck";
 
 /**
  * 關於。版面與更新檢查的作法移植自 db-kit（同一位作者的另一個 Tauri 工具）——
@@ -16,37 +17,19 @@ import { checkForUpdate, isNewer, REPO, type UpdateInfo } from "../updateCheck";
  * 連結一律用系統瀏覽器開、檔案位置收起來不要一開場就佔版面。
  */
 
-type CheckState =
-  | { phase: "idle" }
-  | { phase: "checking" }
-  | { phase: "update"; info: UpdateInfo }
-  | { phase: "latest" }
-  | { phase: "failed" };
-
 export default function AboutDialog({ onClose }: { onClose: () => void }) {
   const t = useT();
   const paths = useSettings((s) => s.paths);
-  const [check, setCheck] = useState<CheckState>({ phase: "idle" });
+  const phase = useUpdater((s) => s.phase);
+  const checkNow = useUpdater((s) => s.checkNow);
+  const download = useUpdater((s) => s.download);
+  const installAndRestart = useUpdater((s) => s.installAndRestart);
   const [showPaths, setShowPaths] = useState(false);
 
-  // 開啟時先看快取（每天最多打一次 API）；失敗一律安靜略過，不擋開啟
+  // 開啟時若還沒查過就查一次（背景排程查過了就直接沿用結果）
   useEffect(() => {
-    let alive = true;
-    void checkForUpdate().then((info) => {
-      if (!alive || !info) return;
-      setCheck(isNewer(info.version, __APP_VERSION__) ? { phase: "update", info } : { phase: "latest" });
-    });
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  const runCheck = async () => {
-    setCheck({ phase: "checking" });
-    const info = await checkForUpdate({ force: true });
-    if (!info) return setCheck({ phase: "failed" });
-    setCheck(isNewer(info.version, __APP_VERSION__) ? { phase: "update", info } : { phase: "latest" });
-  };
+    if (useUpdater.getState().phase.kind === "idle") void checkNow({ silent: true });
+  }, [checkNow]);
 
   const open = (url: string) => void api.openExternal(url).catch(() => {});
   const links: { icon: typeof ExternalLink; label: string; url: string }[] = [
@@ -78,24 +61,23 @@ export default function AboutDialog({ onClose }: { onClose: () => void }) {
           {t("AI Podcast 智慧剪輯：剪贅字與口吃（以自然順暢為原則）、修聲、音量平衡、章節與節目筆記；含糊段落只給建議由你決定。")}
         </p>
 
-        <div className="mt-3 flex flex-col items-center gap-2 min-h-[52px]">
-          {check.phase === "update" && (
-            <button
-              type="button"
-              // 導到部落格的工具頁，不是 GitHub Release ——
-              // 那一頁有安裝說明與截圖，Release 頁對非工程師只是一串檔名。
-              onClick={() => open(TOOL_PAGE_URL)}
-              className="text-sm font-medium text-accent hover:underline inline-flex items-center gap-1.5"
-            >
-              <span className="w-1.5 h-1.5 rounded-full bg-accent" aria-hidden />
-              {t("有新版 v{version}，點擊前往下載").replace("{version}", check.info.version)}
-            </button>
+        <div className="mt-3 flex flex-col items-center gap-2 min-h-[52px] w-full">
+          <UpdateStatus phase={phase} onManual={() => open(TOOL_PAGE_URL)} />
+          {phase.kind === "available" && (
+            <Button variant="primary" icon={Download} onClick={() => void download()}>
+              {t("下載並安裝 v{version}", { version: phase.version })}
+            </Button>
           )}
-          {check.phase === "latest" && <div className="text-sm text-success">{t("已是最新版本")}</div>}
-          {check.phase === "failed" && <div className="text-sm text-fg/50">{t("檢查失敗（離線或已達 GitHub API 上限），稍後再試")}</div>}
-          <Button icon={RefreshCw} loading={check.phase === "checking"} onClick={() => void runCheck()}>
-            {check.phase === "checking" ? t("檢查中…") : t("檢查更新")}
-          </Button>
+          {(phase.kind === "ready" || phase.kind === "installing") && (
+            <Button variant="primary" icon={RotateCw} loading={phase.kind === "installing"} onClick={() => void installAndRestart()}>
+              {t("重新啟動以完成更新")}
+            </Button>
+          )}
+          {phase.kind !== "available" && phase.kind !== "downloading" && phase.kind !== "ready" && phase.kind !== "installing" && (
+            <Button icon={RefreshCw} loading={phase.kind === "checking"} onClick={() => void checkNow()}>
+              {phase.kind === "checking" ? t("檢查中…") : t("檢查更新")}
+            </Button>
+          )}
         </div>
 
         <div className="mt-3 flex flex-wrap justify-center items-center gap-1">
@@ -163,4 +145,52 @@ export default function AboutDialog({ onClose }: { onClose: () => void }) {
       </div>
     </Modal>
   );
+}
+
+/** 更新狀態那一行字（＋下載進度條）。 */
+function UpdateStatus({ phase, onManual }: { phase: UpdatePhase; onManual: () => void }) {
+  const t = useT();
+  switch (phase.kind) {
+    case "latest":
+      return <div className="text-sm text-success">{t("已是最新版本")}</div>;
+    case "available":
+      return <div className="text-sm font-medium text-accent">{t("有新版 v{version}", { version: phase.version })}</div>;
+    case "downloading": {
+      const pct = phase.total ? Math.min(100, Math.round((phase.done / phase.total) * 100)) : null;
+      return (
+        <div className="w-full max-w-[240px] space-y-1">
+          <div className="text-sm text-fg/70 tabular-nums">
+            {t("正在下載 v{version}…", { version: phase.version })}
+            {pct !== null ? ` ${pct}%` : ` ${(phase.done / 1048576).toFixed(1)} MB`}
+          </div>
+          <div className="h-1.5 rounded-full bg-fg/10 overflow-hidden">
+            <div className="h-full bg-accent transition-[width]" style={{ width: pct !== null ? `${pct}%` : "30%" }} />
+          </div>
+        </div>
+      );
+    }
+    case "ready":
+    case "installing":
+      return <div className="text-sm text-success">{t("新版 v{version} 已下載完成", { version: phase.version })}</div>;
+    case "manual":
+      return (
+        <button
+          type="button"
+          // 這一版沒附 App 內更新檔：導到部落格的工具頁（有安裝說明與截圖），不是 Release 頁。
+          onClick={onManual}
+          className="text-sm font-medium text-accent hover:underline inline-flex items-center gap-1.5"
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-accent" aria-hidden />
+          {t("有新版 v{version}，點擊前往下載").replace("{version}", phase.info.version)}
+        </button>
+      );
+    case "failed":
+      return (
+        <div className="text-sm text-fg/50" title={phase.message}>
+          {t("檢查失敗（可能是離線），稍後再試")}
+        </div>
+      );
+    default:
+      return null;
+  }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "ai-podcast-cut"
-version = "0.136.1"
+version = "0.137.0"
 description = "AI Podcast Cut — Smart podcast editing desktop tool"
 license = "MIT"
 edition = "2021"
@@ -41,6 +41,9 @@ axum = "0.8"
 ebur128 = "0.1"
 # 串流剪接輸出 concat.wav。
 hound = "3"
+# 自動更新：讀 GitHub Release 的 latest.json（tauri-action 產生）、驗簽後下載安裝；process 負責裝完重啟。
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
 
 # API 金鑰存 OS 原生金鑰庫（Windows 認證管理員 / macOS Keychain / Linux Secret Service）：
 # 設定檔一律不得出現金鑰（store.rs 有測試把這條釘住）。三平台各自的原生後端分開宣告，

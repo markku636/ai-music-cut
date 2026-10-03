@@ -29,6 +29,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # App 內自動更新要靠簽章：公鑰在 tauri.conf.json、私鑰在 repo secrets。
+      # 少任何一個就讓 build 失敗 —— 不然會發出一版「裝了之後再也收不到更新」的安裝檔。
+      # 第一次設定：在本機跑 node scripts/setup-updater.mjs（見該檔說明）。
+      - name: Check updater signing setup
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          node -e "const c=require('./src-tauri/tauri.conf.json'); if(!c.plugins?.updater?.pubkey){console.error('tauri.conf.json plugins.updater.pubkey is empty — run node scripts/setup-updater.mjs'); process.exit(1)}"
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then echo "secret TAURI_SIGNING_PRIVATE_KEY is missing — run node scripts/setup-updater.mjs"; exit 1; fi
+
       - name: Install Linux system deps
         if: matrix.platform == 'ubuntu-22.04'
         run: |
@@ -71,10 +82,17 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "AI Podcast Cut ${{ github.ref_name }}"
           releaseBody: "Windows installer bundles FFmpeg (LGPL); macOS/Linux still need ffmpeg on PATH. See README for ttls API key and Claude Code CLI setup."
           releaseDraft: false
           prerelease: false
-          args: ${{ matrix.args }}
+          # tauri.release.conf.json 開 createUpdaterArtifacts（簽章的更新包 + latest.json）。
+          # 只在 CI 開：本機 `npm run tauri build` 沒有私鑰也照樣能打包。
+          args: ${{ matrix.args }} --config src-tauri/tauri.release.conf.json
+          # tauri-action 會把各平台的更新包合併成 latest.json 上傳到 Release，
+          # App 讀 releases/latest/download/latest.json 判斷有沒有新版。
+          includeUpdaterJson: true

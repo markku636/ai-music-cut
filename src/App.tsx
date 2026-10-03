@@ -8,6 +8,7 @@ import { installHotkeys } from "./hotkeys";
 import { runAnalyze } from "./pipeline/analyze";
 import { runJudge } from "./pipeline/judge";
 import { enrichAnalysis } from "./pipeline/persist";
+import { startAutoUpdate } from "./store/updater";
 import AudioPlayer from "./preview/AudioPlayer";
 import DialogHost from "./shell/DialogHost";
 import ProShell from "./shell/ProShell";
@@ -48,6 +49,9 @@ export default function App() {
 
   // 指令註冊表 + 反應性訂閱（冪等，StrictMode 跑兩次沒關係）
   useEffect(() => installCommands(), []);
+
+  // 自動更新：啟動後背景檢查、（預設）自動下載，下載完跳提示讓使用者選時機重新啟動。
+  useEffect(() => startAutoUpdate(), []);
 
   // 啟動：套主題、載設定並探測工具狀態。
   useEffect(() => {

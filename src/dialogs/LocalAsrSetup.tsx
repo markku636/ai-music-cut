@@ -22,6 +22,14 @@ import { useT } from "../i18n";
  * - **輸出逐行顯示**。這一步要抓幾百 MB，只給一顆轉圈的話，使用者分不出是在下載還是掛了。
  * - **選之前先講規格**。原本只寫「large-v3（~3 GB）」，那是**下載大小**，跟跑不跑得動無關 ——
  *   真正會卡住人的是顯存。所以這裡直接比對這台機器的顯示卡，把「夠 / 剛好 / 不夠」講出來。
+ *
+ * **模型只有一個選單。** 這裡選的就是分析時會用的（`asr_model`）。先前這個面板有自己的
+ * 下載選單、設定裡另有一個「辨識模型」，於是「下載了 A 卻用 B」不但做得出來，還完全沒有提示。
+ * 現在由呼叫端把 `asr_model` 傳進來，選單就是那個值；選 `auto` 時，下載前先換算成這台機器
+ * 實際會挑到的那一個 —— `auto` 不是一個可以拿去下載的模型名稱。
+ *
+ * 外層只留白話的那一行（跑得動 / 剛好夠 / 不夠）。參數量、顯存、記憶體、速度這些數字收進
+ * 「看規格」：要比較的人打得開，只想把它裝起來的人不用先讀四個數字。
  */
 const FIT_CLASS: Record<AsrFit, string> = {
   fits: "text-success",
@@ -30,12 +38,18 @@ const FIT_CLASS: Record<AsrFit, string> = {
   cpu: "text-fg/60",
 };
 
-export default function LocalAsrSetup() {
+export default function LocalAsrSetup({
+  /** 目前的辨識模型（`asr_model`）；`"auto"` 表示依顯示卡自動挑。 */
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (name: string) => void;
+}) {
   const t = useT();
   const [st, setSt] = useState<LocalAsrStatus | null>(null);
   const [models, setModels] = useState<AsrModelSpec[]>([]);
   const [hw, setHw] = useState<AsrHardware | null>(null);
-  const [model, setModel] = useState("large-v3");
   const [withModel, setWithModel] = useState(true);
   const [cmd, setCmd] = useState<string[]>([]);
   const [probing, setProbing] = useState(false);
@@ -67,6 +81,18 @@ export default function LocalAsrSetup() {
     if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
   }, [log]);
 
+  // 沒拿到清單時的保底（離線 / 後端還沒回應），至少畫得出一列
+  const list: AsrModelSpec[] =
+    models.length > 0
+      ? models
+      : [{ name: "large-v3", download: "~3 GB", params_m: 1550, vram_int8_mb: 3100, ram_int8_mb: 4400, speed_x: 1 }];
+  const recommended = recommendModel(list, hw);
+  // auto 不是一個能拿去下載的名稱，先換算成這台機器實際會挑到的那一個。
+  const effective = value === "auto" ? (recommended?.name ?? list[list.length - 1].name) : value;
+  const picked = list.find((m) => m.name === effective) ?? list[list.length - 1];
+  const fit = fitFor(picked, hw);
+  const gpuName = hw?.gpus?.[0]?.name ?? null;
+
   const install = async () => {
     const jobId = `asr-install-${Date.now()}`;
     setRunning(true);
@@ -80,7 +106,7 @@ export default function LocalAsrSetup() {
       else if (p.kind === "line" && p.line != null) setLog((l) => [...l, p.line!].slice(-400));
     });
     try {
-      const ok = await api.localAsrInstall(jobId, true, withModel ? model : null);
+      const ok = await api.localAsrInstall(jobId, true, withModel ? picked.name : null);
       if (ok) toast.success(t("安裝完成"));
       else toast.error(t("安裝沒有成功，看下面的輸出找原因"));
     } catch (e) {
@@ -93,15 +119,6 @@ export default function LocalAsrSetup() {
     }
   };
 
-  // 沒拿到清單時的保底（離線 / 後端還沒回應），至少畫得出一列
-  const list: AsrModelSpec[] =
-    models.length > 0
-      ? models
-      : [{ name: "large-v3", download: "~3 GB", params_m: 1550, vram_int8_mb: 3100, ram_int8_mb: 4400, speed_x: 1 }];
-  const picked = list.find((m) => m.name === model) ?? list[list.length - 1];
-  const recommended = recommendModel(list, hw);
-  const fit = fitFor(picked, hw);
-  const gpuName = hw?.gpus?.[0]?.name ?? null;
   const fitLine =
     fit.fit === "cpu"
       ? t("找不到 NVIDIA 顯示卡（或沒裝驅動）：會用 CPU 跑，慢很多，而且要 {ram} 記憶體。", { ram: formatMb(picked.ram_int8_mb) })
@@ -141,38 +158,38 @@ export default function LocalAsrSetup() {
 
       {st?.python && (
         <div className="space-y-2">
-          {!ready && <div className="text-fg/60">{t("選好要裝什麼再按安裝。這一步會動到你的 Python 環境。")}</div>}
-
-          <label className="flex items-center gap-2">
-            <input type="checkbox" checked={withModel} disabled={running} onChange={(e) => setWithModel(e.target.checked)} />
-            <span className="text-fg/70">{t("順便下載模型")}</span>
-            <span className="w-56">
-              <Select value={model} disabled={!withModel || running} onChange={(e) => setModel(e.target.value)}>
+          {/* 這裡選的就是分析時會用的那一個 —— 設定裡不再有第二個「辨識模型」。 */}
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-fg/70">{t("辨識模型")}</span>
+            <span className="w-60">
+              <Select value={value} disabled={running} onChange={(e) => onChange(e.target.value)}>
+                <option value="auto">{t("auto（依顯示卡自動挑）")}</option>
                 {list.map((m) => (
                   <option key={m.name} value={m.name}>
-                    {m.name}（{t("下載")} {m.download}{"，"}{t("顯存")} {formatMb(m.vram_int8_mb)}）
+                    {m.name}（{t("下載")} {m.download}）
                   </option>
                 ))}
               </Select>
             </span>
-            {picked && recommended && picked.name !== recommended.name && (
-              <button
-                type="button"
-                className="text-accent hover:underline"
-                disabled={running}
-                onClick={() => setModel(recommended.name)}
-              >
+            {value !== "auto" && recommended && picked.name !== recommended.name && (
+              <button type="button" className="text-accent hover:underline" disabled={running} onClick={() => onChange(recommended.name)}>
                 {t("改用建議的 {m}", { m: recommended.name })}
               </button>
             )}
-          </label>
+          </div>
+
+          <div className={FIT_CLASS[fit.fit]}>
+            {value === "auto" && <span className="text-fg/45">{t("目前會挑 {m}：", { m: picked.name })} </span>}
+            {fitLine}
+          </div>
 
           {/*
-            規格表。**顯存那一欄是 int8 的**，因為這個 App 就是用 int8 跑的
+            規格收進摺疊。**顯存那一欄是 int8 的**，因為這個 App 就是用 int8 跑的
             （compute_type="int8"）；標 fp16 的數字會害人以為要買更大的卡。
           */}
-          {picked && (
-            <div className="rounded-sm bg-inset px-2 py-1.5 space-y-1">
+          <details>
+            <summary className="cursor-pointer list-none text-fg/45 hover:text-fg/70">{t("看規格")}</summary>
+            <div className="mt-1 rounded-sm bg-inset px-2 py-1.5 space-y-1">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-fg/70">
                 <span>
                   {t("參數量")} <b className="tabular-nums">{picked.params_m}M</b>
@@ -187,15 +204,18 @@ export default function LocalAsrSetup() {
                   {t("速度")} <b>{formatSpeed(picked.speed_x)}</b>
                 </span>
               </div>
-              <div className={FIT_CLASS[fit.fit]}>{fitLine}</div>
+              <div className="text-fg/45 leading-snug">
+                {t("顯存與記憶體是**估計值**：實際還會受音檔長度與其他程式佔用影響。越大越準也越慢。")}
+              </div>
             </div>
-          )}
+          </details>
 
-          <div className="text-fg/45 leading-snug">
-            {t("不先下載的話，第一次分析時才會抓 —— 那時你正等著看結果，卻卡在一個沒有進度的下載上。越大越準也越慢。")}
-            {" "}
-            {t("顯存與記憶體是**估計值**：實際還會受音檔長度與其他程式佔用影響。")}
-          </div>
+          {!ready && <div className="text-fg/60">{t("按下安裝會動到你的 Python 環境，下面就是實際會執行的指令。")}</div>}
+
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={withModel} disabled={running} onChange={(e) => setWithModel(e.target.checked)} />
+            <span className="text-fg/70">{t("安裝時順便把模型抓下來（建議）")}</span>
+          </label>
 
           <div className="flex items-center gap-1">
             <code className="min-w-0 flex-1 truncate rounded bg-inset px-2 py-1 font-mono text-[11px] select-all" title={cmdLine}>
